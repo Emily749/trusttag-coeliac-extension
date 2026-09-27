@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TrustTag Coeliac AI — badge overlay preview</title>
+<style>
+  :root {
+    --paper: #f5f3ea; --ink-2: #f1efe4; --border: #ddd6bf; --text: #201d14; --text-muted: #6f6a57;
+    --brand: #3f7d5c; --ai: #6a56c9; --safe: #2e7d51; --caution: #b3801f; --unsafe: #c23b4f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    padding: 20px 24px; border-bottom: 1px solid var(--border); background: #fff;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 16px; margin: 0; }
+  header p { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
+  .note {
+    max-width: 760px; margin: 20px auto 0; padding: 12px 16px; border-radius: 10px;
+    background: rgba(106, 86, 201, 0.08); border: 1px solid rgba(106, 86, 201, 0.25);
+    font-size: 13px; color: #4a3f85; line-height: 1.5;
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 24px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; margin-top: 16px; }
+  .card {
+    position: relative; border-radius: 14px; border: 1px solid var(--border); background: #fff;
+    padding: 16px; overflow: hidden;
+  }
+  .card.safe { border-color: rgba(46, 125, 81, 0.5); }
+  .card.caution { border-color: rgba(179, 128, 31, 0.5); }
+  .card.unsafe { border-color: rgba(194, 59, 79, 0.5); }
+  .emoji { font-size: 28px; }
+  .name { font-weight: 600; font-size: 13.5px; margin: 10px 0 2px; }
+  .ingredients { font-size: 11px; color: var(--text-muted); line-height: 1.4; }
+  .badge {
+    position: absolute; top: 10px; right: 10px; font-size: 10px; font-weight: 700;
+    padding: 3px 8px; border-radius: 999px; color: #fff; letter-spacing: 0.02em;
+  }
+  .badge.safe { background: var(--safe); }
+  .badge.caution { background: var(--caution); }
+  .badge.unsafe { background: var(--unsafe); }
+  .reason { margin-top: 8px; font-size: 11px; color: var(--text); border-top: 1px dashed var(--border); padding-top: 8px; }
+  .legend { display: flex; gap: 16px; margin-top: 20px; flex-wrap: wrap; font-size: 12px; color: var(--text-muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 9px; height: 9px; border-radius: 999px; display: inline-block; }
+</style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Retailer product grid — TrustTag Coeliac AI overlay</h1>
+      <p>Static mockup of what content.js is meant to inject. No real retailer page here.</p>
+    </div>
+  </header>
+
+  <main>
+    <div class="note">
+      This page is <strong>static</strong> — the badges below are hand-placed to show the intended
+      result, not produced by a running content script. Once `content.js` is implemented, it would
+      read each real product card and inject a badge like these from the AI verdict endpoint's
+      response.
+    </div>
+
+    <div class="grid">
+      <div class="card unsafe">
+        <span class="badge unsafe">AI: Unsafe</span>
+        <div class="emoji">🍪</div>
+        <div class="name">Original Digestive Biscuits</div>
+        <div class="ingredients">Wheat flour, vegetable oil, sugar, wholemeal wheat flour, malt extract…</div>
+        <div class="reason">Contains wheat flour — a direct gluten source, not a trace warning.</div>
+      </div>
+
+      <div class="card caution">
+        <span class="badge caution">AI: Caution</span>
+        <div class="emoji">🥣</div>
+        <div class="name">Everyday Porridge Oats</div>
+        <div class="ingredients">Oats (100%). May contain wheat, barley, rye.</div>
+        <div class="reason">Oats without a gluten-free certification, plus a matching trace warning.</div>
+      </div>
+
+      <div class="card safe">
+        <span class="badge safe">AI: Safe</span>
+        <div class="emoji">🍞</div>
+        <div class="name">Seeded Gluten-Free Loaf</div>
+        <div class="ingredients">Tapioca starch, potato starch, rice flour, sunflower seeds… Certified gluten-free.</div>
+        <div class="reason">No gluten-containing ingredient found; carries a gluten-free certification.</div>
+      </div>
+
+      <div class="card unsafe">
+        <span class="badge unsafe">AI: Unsafe</span>
+        <div class="emoji">🍶</div>
+        <div class="name">Classic Malt Vinegar</div>
+        <div class="ingredients">Malt vinegar (from barley), water.</div>
+        <div class="reason">Malt vinegar is traditionally distilled from barley.</div>
+      </div>
+
+      <div class="card safe">
+        <span class="badge safe">AI: Safe</span>
+        <div class="emoji">🥔</div>
+        <div class="name">Lightly Salted Crisps</div>
+        <div class="ingredients">Potatoes, sunflower oil, salt.</div>
+        <div class="reason">No gluten-containing ingredient or trace warning found.</div>
+      </div>
+
+      <div class="card caution">
+        <span class="badge caution">AI: Caution</span>
+        <div class="emoji">🍜</div>
+        <div class="name">Teriyaki Marinade</div>
+        <div class="ingredients">Soy sauce, sugar, ginger, garlic, sesame oil, rice wine.</div>
+        <div class="reason">Soy sauce listed without a gluten-free qualifier.</div>
+      </div>
+    </div>
+
+    <div class="legend">
+      <span><span class="dot" style="background: var(--safe)"></span> Safe — no gluten source or trace found</span>
+      <span><span class="dot" style="background: var(--caution)"></span> Caution — trace warning or uncertified oats</span>
+      <span><span class="dot" style="background: var(--unsafe)"></span> Unsafe — confirmed gluten ingredient</span>
+    </div>
+  </main>
+</body>
+</html>

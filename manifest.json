@@ -4,7 +4,10 @@
   "version": "0.1.0",
   "description": "Coeliac-only label check. An AI reads the full ingredients and \"may contain\" text on Tesco, Sainsbury's, Waitrose and Ocado — no allergen keyword list.",
   "permissions": ["storage"],
-  "host_permissions": ["https://trusttag-coeliac.example/*"],
+  "host_permissions": [
+    "https://trusttag-coeliac.example/*",
+    "https://trusttag-coeliac-model.onrender.com/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },

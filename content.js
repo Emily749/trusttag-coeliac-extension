@@ -1,22 +1,34 @@
-// Content script — Tesco product pages only, for now.
+// Content script — Tesco only, for now.
 //
-// This is the one retailer this mockup actually wires up end to end,
-// picked because Tesco's product page already puts the full ingredients
-// text in the DOM behind the page's own "Ingredients" accordion
-// (#accordion-header-ingredients-panel / #accordion-panel-ingredients-panel
-// — found by inspecting a real product page, not guessed). Sainsbury's,
-// Waitrose and Ocado are in the manifest's matches for later, but have
-// different markup and aren't implemented here yet.
+// Two modes, auto-detected by page shape:
+//   1. Product page — triggered by the user clicking the page's own real
+//      "Ingredients" accordion (#accordion-header-ingredients-panel).
+//   2. Search results grid — highlights cards automatically, like the
+//      original TrustTag's bordered search results. Tesco's grid itself
+//      doesn't expose ingredients (confirmed: it's client-rendered, a
+//      plain fetch() of a product URL returns a 2.7KB JS shell with no
+//      ingredient text in it). What DOES work: a hidden same-origin
+//      <iframe> actually loading each product page lets it render for
+//      real — same as a browser tab would — so its ingredients can be
+//      read back out. That's what runGridHighlighting() below does,
+//      capped and rate-limited (see MAX_GRID_CARDS / CONCURRENCY) since
+//      it's genuinely loading N real pages, not a free lookup.
 //
-// Deliberately triggers on the user clicking "Ingredients" — that's a
-// real, existing control on the page, not a fake button we bolted on —
-// rather than scraping every card on a search results grid, which would
-// need a request per product and isn't implemented here.
+// Sainsbury's, Waitrose and Ocado are in the manifest's matches for
+// later, but have different markup and aren't implemented here.
 
 const INGREDIENTS_BUTTON_ID = "accordion-header-ingredients-panel";
 const INGREDIENTS_PANEL_ID = "accordion-panel-ingredients-panel";
 const TITLE_SELECTOR = '[data-testid="pdp-product-title"], h1';
 const PRODUCT_IMAGE_ID = "carousel__product-image";
+const MAX_GRID_CARDS = 12; // politeness cap -- see README for why
+// Tested at 3 concurrent iframes: 2 of 3 timed out, almost certainly
+// resource contention from loading multiple full SPAs at once. Sequential
+// is slower but actually reliable -- every card resolves instead of most
+// of them silently failing.
+const GRID_CONCURRENCY = 1;
+const IFRAME_LOAD_TIMEOUT_MS = 12000;
+const IFRAME_HYDRATE_DELAY_MS = 1800;
 
 const VERDICT_STYLES = {
   SAFE: { bg: "#eaf6ee", border: "#2e7d51", text: "#1e4d33", label: "AI: Safe" },
@@ -49,10 +61,7 @@ function injectStyles() {
     @keyframes trusttag-pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
 
     /* The highlighted-product-card look, same idea as the original
-       TrustTag's bordered search-result cards — here applied to the one
-       product this page is about, since Tesco's product images are
-       client-rendered and can't be background-fetched per search result
-       (see the extension README for why the grid itself isn't done). */
+       TrustTag's bordered search-result cards. */
     .trusttag-frame {
       position: relative; border-radius: 16px; transition: box-shadow 0.25s ease;
       box-shadow: 0 0 0 4px transparent;
@@ -64,50 +73,15 @@ function injectStyles() {
       padding: 4px 10px; border-radius: 999px; color: #fff;
       box-shadow: 0 1px 3px rgba(0,0,0,0.25);
     }
+    .trusttag-progress {
+      position: fixed; bottom: 16px; right: 16px; z-index: 2147483647;
+      background: #10150f; color: #f2f4ee; border: 1px solid #1d2419;
+      border-radius: 10px; padding: 10px 14px; font-size: 12px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.3); display: flex; align-items: center; gap: 8px;
+    }
   `;
   document.head.appendChild(style);
-}
-
-// Walks up from the product image to the smallest ancestor that's
-// purely an image wrapper (same bounding box as the image itself) —
-// structural, not class-name-based, so it survives Tesco's hashed CSS
-// classes churning across deploys.
-function getImageFrame() {
-  const img = document.getElementById(PRODUCT_IMAGE_ID);
-  if (!img) return null;
-  let el = img.closest("picture") || img;
-  const targetRect = img.getBoundingClientRect();
-  while (
-    el.parentElement &&
-    Math.abs(el.parentElement.getBoundingClientRect().width - targetRect.width) < 2
-  ) {
-    el = el.parentElement;
-  }
-  return el;
-}
-
-function setFrame(frame, state) {
-  if (!frame) return;
-  frame.classList.add("trusttag-frame");
-  document.querySelectorAll(".trusttag-frame__tag").forEach((el) => el.remove());
-
-  const tag = document.createElement("span");
-  tag.className = "trusttag-frame__tag";
-
-  if (state === "loading") {
-    frame.style.boxShadow = "0 0 0 4px rgba(106,86,201,0.35)";
-    tag.style.background = "#6a56c9";
-    tag.textContent = "Checking…";
-  } else if (state) {
-    const style = VERDICT_STYLES[state] || VERDICT_STYLES.CAUTION;
-    frame.style.boxShadow = `0 0 0 4px ${style.border}`;
-    tag.style.background = style.border;
-    tag.textContent = style.label;
-  } else {
-    frame.style.boxShadow = "0 0 0 4px transparent";
-    return;
-  }
-  frame.appendChild(tag);
 }
 
 function renderLoading(banner) {
@@ -120,7 +94,7 @@ function renderLoading(banner) {
     </span>
     <div class="trusttag-banner__headline">Reading the ingredients…</div>
     <div style="font-size:12px; opacity:0.75;">
-      First check can take up to 30s — the model server spins down when idle.
+      Usually under a second — falls back to a quick local check if the model server is slow to wake up.
     </div>
   `;
 }
@@ -136,7 +110,7 @@ function renderResult(banner, result) {
       ${style.label}
     </span>
     <div class="trusttag-banner__headline">
-      ${result.confidence}% confidence — trained neural net, not a keyword match.
+      ${result.confidence}% confidence — ${result.model.includes("fallback") ? "quick local check" : "trained neural net"}, not a keyword match.
     </div>
     <ul class="trusttag-banner__reasoning">
       ${tokens ? `<li>Ingredient tokens the model attended to most: ${tokens}.</li>` : ""}
@@ -156,10 +130,8 @@ function renderError(banner) {
     <span class="trusttag-banner__pill" style="background:#ddd6bf; color:#201d14;">
       TrustTag Coeliac AI
     </span>
-    <div class="trusttag-banner__headline">Couldn't reach the model server.</div>
-    <div style="font-size:12px; opacity:0.75;">
-      It may just be waking up from idle (free-tier hosting) — try again in ~30s.
-    </div>
+    <div class="trusttag-banner__headline">Couldn't read the ingredients.</div>
+    <div style="font-size:12px; opacity:0.75;">Try again, or check the label directly.</div>
   `;
 }
 
@@ -180,15 +152,69 @@ function getIngredientsBlock(panel) {
   return heading?.nextElementSibling || null;
 }
 
-function setUp() {
+// Walks up from an element to the smallest ancestor that's purely an
+// image wrapper (same bounding box as the image itself) — structural,
+// not class-name-based, so it survives Tesco's hashed CSS classes
+// churning across deploys.
+function growToWrapper(startEl) {
+  let el = startEl;
+  const targetRect = startEl.getBoundingClientRect();
+  while (
+    el.parentElement &&
+    Math.abs(el.parentElement.getBoundingClientRect().width - targetRect.width) < 2
+  ) {
+    el = el.parentElement;
+  }
+  return el;
+}
+
+function setFrame(frame, state) {
+  if (!frame) return;
+  frame.classList.add("trusttag-frame");
+  frame.querySelectorAll(":scope > .trusttag-frame__tag").forEach((el) => el.remove());
+
+  const tag = document.createElement("span");
+  tag.className = "trusttag-frame__tag";
+
+  if (state === "loading") {
+    frame.style.boxShadow = "0 0 0 4px rgba(106,86,201,0.35)";
+    tag.style.background = "#6a56c9";
+    tag.textContent = "Checking…";
+  } else if (state) {
+    const style = VERDICT_STYLES[state] || VERDICT_STYLES.CAUTION;
+    frame.style.boxShadow = `0 0 0 4px ${style.border}`;
+    tag.style.background = style.border;
+    tag.textContent = style.label;
+  } else {
+    frame.style.boxShadow = "0 0 0 4px transparent";
+    return;
+  }
+  frame.appendChild(tag);
+}
+
+function checkProduct(name, ingredients, mayContain) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(
+      { type: "CHECK_PRODUCT", name, ingredients, mayContain },
+      (response) => resolve(chrome.runtime.lastError || !response?.ok ? null : response.data),
+    );
+  });
+}
+
+// ---- Product page -----------------------------------------------------
+
+function isProductPage() {
+  return !!document.getElementById(INGREDIENTS_BUTTON_ID);
+}
+
+function setUpProductPage() {
   const button = document.getElementById(INGREDIENTS_BUTTON_ID);
   const panel = document.getElementById(INGREDIENTS_PANEL_ID);
-  if (!button || !panel) return; // not a Tesco product page with this layout
+  if (!button || !panel) return;
 
-  injectStyles();
+  const img = document.getElementById(PRODUCT_IMAGE_ID);
+  const frame = img ? growToWrapper(img.closest("picture") || img) : null;
   let checked = false;
-
-  const frame = getImageFrame();
 
   button.addEventListener("click", () => {
     if (checked) return;
@@ -200,7 +226,7 @@ function setUp() {
     renderLoading(banner);
 
     // Panel content renders asynchronously on expand; give it a moment.
-    setTimeout(() => {
+    setTimeout(async () => {
       const block = getIngredientsBlock(panel);
       const ingredients = block?.textContent?.trim() || "";
       (block || panel).insertAdjacentElement("afterend", banner);
@@ -211,20 +237,150 @@ function setUp() {
         return;
       }
 
-      chrome.runtime.sendMessage(
-        { type: "CHECK_PRODUCT", name: getProductName(), ingredients, mayContain: "" },
-        (response) => {
-          if (chrome.runtime.lastError || !response?.ok) {
-            renderError(banner);
-            setFrame(frame, null);
-            return;
-          }
-          renderResult(banner, response.data);
-          setFrame(frame, response.data.status);
-        },
-      );
+      const result = await checkProduct(getProductName(), ingredients, "");
+      if (!result) {
+        renderError(banner);
+        setFrame(frame, null);
+        return;
+      }
+      renderResult(banner, result);
+      setFrame(frame, result.status);
     }, 200);
   });
+}
+
+// ---- Search results grid -----------------------------------------------
+
+function getGridCards() {
+  const seen = new Set();
+  const cards = [];
+  document.querySelectorAll("li[data-testid]").forEach((li) => {
+    const testId = li.getAttribute("data-testid");
+    if (!/^\d+$/.test(testId) || seen.has(testId)) return;
+    const link = li.querySelector('a[href*="/products/"]');
+    if (!link) return;
+    seen.add(testId);
+    cards.push({ id: testId, element: li, url: link.href, name: link.textContent.trim() });
+  });
+  return cards;
+}
+
+function isGridPage() {
+  return !isProductPage() && getGridCards().length >= 3;
+}
+
+// Tesco's search grid doesn't include ingredients text (it's client-
+// rendered and never fetches that field for a listing view) -- so the
+// only way to get it is to actually load the product page and let it
+// render, same as a browser tab would. A hidden same-origin iframe does
+// exactly that; it's not a free lookup, which is why this is
+// concurrency-limited and capped at MAX_GRID_CARDS rather than run
+// against every card on the page.
+function fetchIngredientsViaIframe(url) {
+  return new Promise((resolve) => {
+    const iframe = document.createElement("iframe");
+    iframe.style.cssText =
+      "position:fixed; top:-9999px; left:-9999px; width:800px; height:1400px; opacity:0; pointer-events:none;";
+    iframe.src = url;
+
+    let done = false;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      iframe.remove();
+      resolve(result);
+    };
+
+    const timeout = setTimeout(() => finish(null), IFRAME_LOAD_TIMEOUT_MS);
+
+    iframe.addEventListener("load", async () => {
+      await new Promise((r) => setTimeout(r, IFRAME_HYDRATE_DELAY_MS));
+      try {
+        const doc = iframe.contentDocument;
+        const btn = doc?.getElementById(INGREDIENTS_BUTTON_ID);
+        const panel = doc?.getElementById(INGREDIENTS_PANEL_ID);
+        if (!btn || !panel) {
+          clearTimeout(timeout);
+          finish(null);
+          return;
+        }
+        btn.click();
+        await new Promise((r) => setTimeout(r, 400));
+        const block = getIngredientsBlock(panel);
+        clearTimeout(timeout);
+        finish(block?.textContent?.trim() || null);
+      } catch {
+        clearTimeout(timeout);
+        finish(null);
+      }
+    });
+
+    document.body.appendChild(iframe);
+  });
+}
+
+function createProgressWidget(total) {
+  const el = document.createElement("div");
+  el.className = "trusttag-progress";
+  el.innerHTML = `<span class="trusttag-dot" style="color:#6a56c9;"></span><span>TrustTag Coeliac AI: checking 0/${total}…</span>`;
+  document.body.appendChild(el);
+  return el;
+}
+
+function updateProgressWidget(el, done, total, finished) {
+  const span = el.querySelector("span:last-child");
+  if (finished) {
+    el.querySelector(".trusttag-dot")?.remove();
+    span.textContent = `TrustTag Coeliac AI: ${total} checked`;
+    setTimeout(() => el.remove(), 4000);
+  } else {
+    span.textContent = `TrustTag Coeliac AI: checking ${done}/${total}…`;
+  }
+}
+
+async function runGridHighlighting() {
+  const allCards = getGridCards();
+  const cards = allCards.slice(0, MAX_GRID_CARDS);
+  if (!cards.length) return;
+
+  injectStyles();
+  const progress = createProgressWidget(cards.length);
+  if (allCards.length > cards.length) {
+    progress.title = `Only checking the first ${cards.length} of ${allCards.length} visible products, to keep this from loading too many pages at once.`;
+  }
+
+  let nextIndex = 0;
+  let completedCount = 0;
+
+  async function worker() {
+    while (nextIndex < cards.length) {
+      const card = cards[nextIndex++];
+      const frame = growToWrapper(card.element);
+      setFrame(frame, "loading");
+
+      const ingredients = await fetchIngredientsViaIframe(card.url);
+      const result = ingredients ? await checkProduct(card.name, ingredients, "") : null;
+      setFrame(frame, result?.status || null);
+
+      completedCount++;
+      updateProgressWidget(progress, completedCount, cards.length, completedCount === cards.length);
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(GRID_CONCURRENCY, cards.length) }, worker));
+}
+
+// ---- Entry point ---------------------------------------------------------
+
+function setUp() {
+  chrome.runtime.sendMessage({ type: "WARM_UP" }, () => void chrome.runtime.lastError);
+
+  if (isProductPage()) {
+    setUpProductPage();
+  } else if (isGridPage()) {
+    injectStyles();
+    runGridHighlighting();
+  }
 }
 
 if (document.readyState === "loading") {

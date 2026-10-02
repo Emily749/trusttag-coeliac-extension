@@ -32,8 +32,12 @@ deployed on Render) for a verdict, live.
   click: extracts just the ingredients text (the panel also bundles
   Nutrition/Dietary/Allergy/Additives info under one container, which
   gets filtered out so the model sees only what it was trained on),
-  sends it to the model, and renders a colour-coded verdict banner
-  directly under the ingredients text.
+  sends it to the model, and shows the result two ways: a colour-coded
+  border + "AI: Safe/Caution/Unsafe" tag around the product photo itself
+  (visible immediately at the top of the page — the same highlighted-card
+  look as the original TrustTag's search results, just applied to the one
+  product a page is about instead of a whole grid), and a fuller
+  reasoning banner under the ingredients text.
 - `demo.html` — a static preview of the same badge concept applied to a
   search-results grid (not implemented — see "What's not done" below).
 
@@ -43,8 +47,14 @@ deployed on Render) for a verdict, live.
    **Load unpacked**, and select this folder.
 2. Visit any Tesco product page, e.g.
    [McVitie's Original Digestive 315g](https://www.tesco.com/groceries/en-GB/products/330751770).
-3. Click **Ingredients** to expand it (the page's own control). A
-   TrustTag Coeliac AI banner appears underneath with a real verdict.
+3. Click **Ingredients** to expand it (the page's own control). The
+   product photo gets a colour-coded border immediately, and a fuller
+   TrustTag Coeliac AI banner appears underneath the ingredients text.
+
+**After editing any file here, reload the extension** at
+`chrome://extensions` (the refresh icon on its card) — Chrome loads an
+unpacked extension's files once and doesn't notice disk changes until
+you reload it or re-load the folder. A page refresh alone isn't enough.
 
 The model server is on Render's free tier and sleeps after inactivity —
 the first check after a while can take up to ~30 seconds; the banner

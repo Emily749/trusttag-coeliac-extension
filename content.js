@@ -16,6 +16,7 @@
 const INGREDIENTS_BUTTON_ID = "accordion-header-ingredients-panel";
 const INGREDIENTS_PANEL_ID = "accordion-panel-ingredients-panel";
 const TITLE_SELECTOR = '[data-testid="pdp-product-title"], h1';
+const PRODUCT_IMAGE_ID = "carousel__product-image";
 
 const VERDICT_STYLES = {
   SAFE: { bg: "#eaf6ee", border: "#2e7d51", text: "#1e4d33", label: "AI: Safe" },
@@ -46,8 +47,67 @@ function injectStyles() {
       display: inline-block; animation: trusttag-pulse 1.1s ease-in-out infinite;
     }
     @keyframes trusttag-pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+
+    /* The highlighted-product-card look, same idea as the original
+       TrustTag's bordered search-result cards — here applied to the one
+       product this page is about, since Tesco's product images are
+       client-rendered and can't be background-fetched per search result
+       (see the extension README for why the grid itself isn't done). */
+    .trusttag-frame {
+      position: relative; border-radius: 16px; transition: box-shadow 0.25s ease;
+      box-shadow: 0 0 0 4px transparent;
+    }
+    .trusttag-frame__tag {
+      position: absolute; top: -10px; right: 12px; z-index: 5;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em;
+      padding: 4px 10px; border-radius: 999px; color: #fff;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+    }
   `;
   document.head.appendChild(style);
+}
+
+// Walks up from the product image to the smallest ancestor that's
+// purely an image wrapper (same bounding box as the image itself) —
+// structural, not class-name-based, so it survives Tesco's hashed CSS
+// classes churning across deploys.
+function getImageFrame() {
+  const img = document.getElementById(PRODUCT_IMAGE_ID);
+  if (!img) return null;
+  let el = img.closest("picture") || img;
+  const targetRect = img.getBoundingClientRect();
+  while (
+    el.parentElement &&
+    Math.abs(el.parentElement.getBoundingClientRect().width - targetRect.width) < 2
+  ) {
+    el = el.parentElement;
+  }
+  return el;
+}
+
+function setFrame(frame, state) {
+  if (!frame) return;
+  frame.classList.add("trusttag-frame");
+  document.querySelectorAll(".trusttag-frame__tag").forEach((el) => el.remove());
+
+  const tag = document.createElement("span");
+  tag.className = "trusttag-frame__tag";
+
+  if (state === "loading") {
+    frame.style.boxShadow = "0 0 0 4px rgba(106,86,201,0.35)";
+    tag.style.background = "#6a56c9";
+    tag.textContent = "Checking…";
+  } else if (state) {
+    const style = VERDICT_STYLES[state] || VERDICT_STYLES.CAUTION;
+    frame.style.boxShadow = `0 0 0 4px ${style.border}`;
+    tag.style.background = style.border;
+    tag.textContent = style.label;
+  } else {
+    frame.style.boxShadow = "0 0 0 4px transparent";
+    return;
+  }
+  frame.appendChild(tag);
 }
 
 function renderLoading(banner) {
@@ -128,10 +188,13 @@ function setUp() {
   injectStyles();
   let checked = false;
 
+  const frame = getImageFrame();
+
   button.addEventListener("click", () => {
     if (checked) return;
     checked = true;
 
+    setFrame(frame, "loading");
     const banner = document.createElement("div");
     banner.className = "trusttag-banner";
     renderLoading(banner);
@@ -144,6 +207,7 @@ function setUp() {
 
       if (!ingredients) {
         renderError(banner);
+        setFrame(frame, null);
         return;
       }
 
@@ -152,9 +216,11 @@ function setUp() {
         (response) => {
           if (chrome.runtime.lastError || !response?.ok) {
             renderError(banner);
+            setFrame(frame, null);
             return;
           }
           renderResult(banner, response.data);
+          setFrame(frame, response.data.status);
         },
       );
     }, 200);

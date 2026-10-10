@@ -212,6 +212,7 @@ function setUpProductPage() {
   const panel = document.getElementById(INGREDIENTS_PANEL_ID);
   if (!button || !panel) return;
 
+  injectStyles();
   const img = document.getElementById(PRODUCT_IMAGE_ID);
   const frame = img ? growToWrapper(img.closest("picture") || img) : null;
   let checked = false;

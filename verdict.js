@@ -15,11 +15,12 @@
 
 /* global REFERENCE_ENTRIES, TRACE_PATTERNS, REFERENCE_SOURCE */
 
-// 55%: chosen on the model's 1,817-product test set. At 70% about a third
-// of products showed CAUTION and every fallback result did (fallback is
-// fixed at 60%). At 55% truly-safe products shown SAFE rise from 64% to
-// 76%, and gluten products shown SAFE stay at 7 of 969 (strict profile).
-const CONFIDENCE_THRESHOLD = 55; // percent
+// 80%: a deliberately cautious setting. On the model's 1,817-product test
+// set (strict profile) it shows 39% of products as CAUTION and 51% of
+// gluten-free products as SAFE, with 5 of 969 gluten products shown SAFE.
+// (55% gave 30%, 76% and 7 of 969.) The fallback is fixed at 60%, so it
+// never shows SAFE at this setting.
+const CONFIDENCE_THRESHOLD = 80; // percent
 
 const DEFAULT_PROFILE = {
   diagnosis: "diagnosed",

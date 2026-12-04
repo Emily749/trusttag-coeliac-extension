@@ -34,12 +34,12 @@ heading-based adapter that hasn't been tested against the live sites yet**
      wording → **CAUTION** for a strict profile, not flagged for a relaxed
      one. Uncertified oats → **CAUTION** when the oats policy is
      "certified GF only".
-  4. Otherwise the model decides, but **any model result under 55%
-     confidence shows CAUTION** (`CONFIDENCE_THRESHOLD`). 55% was chosen on
-     the 1,817-product test set: at 70%, a third of products and every
-     fallback result showed CAUTION. The 60% fallback clears 55%, so it can
-     show SAFE when the reference list finds nothing (22 of 969 gluten
-     products slip through that way, vs 7 with the full model).
+  4. Otherwise the model decides, but **any model result under 80%
+     confidence shows CAUTION** (`CONFIDENCE_THRESHOLD`). A deliberately
+     cautious setting: on the 1,817-product test set (strict profile) it
+     shows 39% of products as CAUTION and 51% of gluten-free products as
+     SAFE, with 5 of 969 gluten products shown SAFE. The 60% fallback is
+     always under it, so a fallback never shows SAFE.
   Every verdict carries a prose `reason` naming the cause, the
   `references` that matched, who decided it (`reference-rule`, `profile`,
   `model` or `threshold`), and the model's own status and confidence.

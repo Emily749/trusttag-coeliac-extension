@@ -1,97 +1,131 @@
 // Service worker.
 //
-// Relays a product's ingredients to the trained model server
-// (trusttag-coeliac-model, on Render's free tier) and returns its verdict.
-// Runs here rather than in content.js so it isn't subject to the page's
-// CORS policy — a content script's fetch() would be, since it executes
-// with the retailer page's own origin; a background worker with the
-// target in host_permissions isn't.
+// Relays a product's label text to the trained model server
+// (trusttag-coeliac-model, on Render's free tier), then runs the hybrid gate
+// (verdict.js) on the result, using the reference list (reference.js) and
+// the profile saved locally by the popup.
 //
-// Render's free tier sleeps after ~15 min idle and can take 20-30s to
-// wake back up. The first version of this just waited however long that
-// took, which made the whole extension feel broken after any gap in use.
-// Now it races the real model against a short timeout and falls back to
-// a local heuristic — same resilience pattern trusttag-coeliac-demo's
-// /api/verdict route already uses, applied here too.
+// Privacy (story 11): the /predict request carries ingredient and trace
+// text only. No product name, no profile, no diagnosis. The profile is read
+// from chrome.storage.local and applied here, on the device.
+//
+// The fetch runs here rather than in content.js so it isn't subject to the
+// retailer page's CORS policy. A background worker with the target in
+// host_permissions isn't.
+//
+// Render's free tier sleeps after ~15 min idle and can take 20-30s to wake.
+// The model is raced against a 4-second timeout, with a local reference-list
+// check as the fallback (story 5).
 
-const MODEL_ENDPOINT = "https://trusttag-coeliac-model.onrender.com/predict";
+importScripts("reference.js", "verdict.js");
+
+const MODEL_BASE = "https://trusttag-coeliac-model.onrender.com";
+const MODEL_ENDPOINT = `${MODEL_BASE}/predict`;
+const REPORT_ENDPOINT = `${MODEL_BASE}/report`;
 const MODEL_TIMEOUT_MS = 4000;
+const PROFILE_KEY = "trusttag-coeliac-profile";
 
-const GLUTEN_TERMS = [
-  "wheat", "barley", "rye", "malt", "spelt", "kamut", "triticale",
-  "semolina", "couscous", "seitan", "brewer's yeast", "brewers yeast",
-];
-
-function quickFallback(ingredients, mayContain) {
-  const text = `${ingredients} ${mayContain || ""}`.toLowerCase();
-  const hit = GLUTEN_TERMS.find((term) => text.includes(term));
-  const certifiedGF = /certified gluten[- ]free|gluten[- ]free certified/.test(text);
-
-  let status = "SAFE";
-  if (hit && !certifiedGF) status = "UNSAFE";
-  else if (/oat/.test(text) && !certifiedGF) status = "CAUTION";
-
-  return {
-    status,
-    confidence: 60,
-    top_tokens: hit ? [hit] : [],
-    probabilities: { SAFE: 0, CAUTION: 0, UNSAFE: 0 },
-    model: "trusttag-coeliac-quickcheck (local fallback — model server was slow to respond)",
-  };
+function loadProfile() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get([PROFILE_KEY], (result) => resolve(result[PROFILE_KEY] || null));
+  });
 }
 
-function checkProduct({ name, ingredients, mayContain }) {
+function callModel(label) {
   return new Promise((resolve) => {
     const controller = new AbortController();
     let settled = false;
-
-    const timeout = setTimeout(() => {
+    const finish = (data) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timeout);
+      resolve(data);
+    };
+
+    const timeout = setTimeout(() => {
       controller.abort();
-      resolve(quickFallback(ingredients, mayContain));
+      finish(quickFallback(label));
     }, MODEL_TIMEOUT_MS);
 
     fetch(MODEL_ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, ingredients, mayContain }),
+      // Label text only (story 11).
+      body: JSON.stringify({ ingredients: label.ingredients, mayContain: label.traces }),
       signal: controller.signal,
     })
       .then((res) => {
         if (!res.ok) throw new Error(`Model server responded ${res.status}`);
         return res.json();
       })
-      .then((data) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        resolve(data);
-      })
+      .then(finish)
       .catch((error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        console.warn("[TrustTag Coeliac AI] model request failed:", error);
-        resolve(quickFallback(ingredients, mayContain));
+        if (!settled) console.warn("[TrustTag Coeliac AI] model request failed:", error);
+        finish(quickFallback(label));
       });
   });
+}
+
+async function checkProduct({ ingredients, allergyText }) {
+  const label = splitLabel(ingredients, allergyText);
+  const [modelResult, profile] = await Promise.all([callModel(label), loadProfile()]);
+  return { ...applyGate(modelResult, label, profile), label };
+}
+
+// Story 10. Sends the product text and the verdict for review. The profile
+// is never included.
+async function reportVerdict({ name, url, ingredients, allergyText, verdict, expected, comment }) {
+  const res = await fetch(REPORT_ENDPOINT, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name,
+      url,
+      ingredients,
+      allergyText,
+      verdict: {
+        status: verdict.status,
+        confidence: verdict.confidence,
+        modelStatus: verdict.modelStatus,
+        decidedBy: verdict.decidedBy,
+        cause: verdict.cause,
+        model: verdict.model,
+        references: (verdict.references || []).map((r) => r.id),
+      },
+      expected,
+      comment,
+      extensionVersion: chrome.runtime.getManifest().version,
+    }),
+  });
+  if (!res.ok) throw new Error(`Report endpoint responded ${res.status}`);
+  return res.json();
 }
 
 chrome.runtime.onInstalled.addListener(() => {
   console.log("[TrustTag Coeliac AI] installed.");
 });
 
-// Fire-and-forget warm-up: wakes a sleeping Render instance as soon as a
-// Tesco tab loads, so by the time the user actually clicks something the
-// server has a head start on being awake. Doesn't block anything.
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  // Fire-and-forget warm-up: wakes a sleeping Render instance as soon as a
+  // retailer tab loads.
   if (message?.type === "WARM_UP") {
-    fetch(MODEL_ENDPOINT.replace("/predict", "/health")).catch(() => {});
+    fetch(`${MODEL_BASE}/health`).catch(() => {});
     return false;
   }
 
-  if (message?.type !== "CHECK_PRODUCT") return false;
-  checkProduct(message).then((data) => sendResponse({ ok: true, data }));
-  return true; // keep the message channel open for the async sendResponse
+  if (message?.type === "CHECK_PRODUCT") {
+    checkProduct(message)
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true; // keep the channel open for the async sendResponse
+  }
+
+  if (message?.type === "REPORT_VERDICT") {
+    reportVerdict(message)
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  return false;
 });

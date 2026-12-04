@@ -1,54 +1,70 @@
 # TrustTag Coeliac AI — browser companion
 
-The Chrome extension for TrustTag Coeliac. The popup is a mockup, but
-**Tesco is real** — both single product pages and search-result grids
-get a live, colour-coded verdict from the real trained model
-(`trusttag-coeliac-model`, deployed on Render).
+The Chrome extension for TrustTag Coeliac. Product pages and search-result
+grids on **Tesco, Sainsbury's and Ocado** get a colour-coded verdict. The
+trained model (`trusttag-coeliac-model`, deployed on Render) scores the
+label, then a local hybrid gate applies reference rules, a confidence
+threshold and the user's profile.
+
+Tesco is tested against the live site. **Sainsbury's and Ocado use a
+heading-based adapter that hasn't been tested against the live sites yet**
+(see "What's not done").
 
 ## What's here
 
-- `manifest.json` — MV3 manifest, scoped to Tesco / Sainsbury's / Waitrose /
-  Ocado product pages. Only Tesco is implemented.
-- `popup.html` / `popup.js` — the profile popup. Deliberately **not** a
-  17-checkbox allergen list — coeliac diagnosis status, trace sensitivity,
-  and an oats policy, plus a free-text note, because the AI reads context
-  rather than matching fixed fields. Saves to `chrome.storage.local` when
-  loaded as an extension, and falls back to `localStorage` so the file can
-  also just be opened directly in a browser tab. Not yet wired to the
-  on-page check below — the model call doesn't use the saved profile yet.
-- `background.js` — relays a product's ingredients to
-  `https://trusttag-coeliac-model.onrender.com/predict`, with a 4-second
-  timeout that falls back to a tiny local keyword check
-  (`quickFallback`) if the model server doesn't answer in time. Runs in
-  the background service worker rather than the content script so it
-  isn't subject to the retailer page's CORS policy (MV3 background
-  workers with the target in `host_permissions` aren't). Also handles a
-  `WARM_UP` ping, fired as soon as any Tesco tab loads, that pokes the
-  model server's `/health` endpoint to start waking it up before the
-  user clicks anything.
-- `content.js` — **the real integration, Tesco only**, in two modes:
-  - **Product page**: clicking the page's own real "Ingredients"
-    accordion (`#accordion-header-ingredients-panel` /
-    `#accordion-panel-ingredients-panel` — found by inspecting a real
-    product page, not guessed) extracts just the ingredients text (the
-    panel also bundles Nutrition/Dietary/Allergy/Additives info under one
-    container, filtered out so the model sees only what it was trained
-    on) and shows the verdict as a colour-coded border around the
-    product photo plus a fuller reasoning banner underneath.
-  - **Search results grid**: highlights cards automatically on page
-    load, the way the original TrustTag bordered its search results.
-    Tesco's grid doesn't include ingredients text at all (confirmed: a
-    plain `fetch()` of a product URL returns a 2.7KB client-rendered JS
-    shell, nothing usable) — the only way to get it is to actually load
-    each product page and let it render, same as a browser tab would. So
-    each card's check opens its product URL in a hidden same-origin
-    `<iframe>`, lets the real page hydrate, clicks its Ingredients
-    accordion, reads the result, and tears the iframe down. **This is
-    genuinely loading extra pages, not a free lookup** — capped at the
-    first 12 cards and done one at a time (see "Why sequential, not
-    parallel" below).
-- `demo.html` — a static preview of the badge concept (superseded by the
-  real grid highlighting above, kept as a lightweight visual reference).
+- `manifest.json` — MV3 manifest. Content script runs on Tesco,
+  Sainsbury's, Waitrose and Ocado. Waitrose has no adapter yet.
+- `popup.html` / `popup.js` — the profile popup: diagnosis status, trace
+  sensitivity (strict / relaxed) and oats policy (certified GF only / any).
+  Saved to `chrome.storage.local`, with a `localStorage` fallback so the
+  file can be opened directly in a tab. Trace and oats settings now change
+  the verdict. The free-text note is saved but not used yet.
+- `reference.js` — the reference list (the "retrieval" stage). About 20
+  entries, each with an ID: gluten sources (UK FIC Annex II cereals, malt,
+  rusk, seitan…), safe derivatives (wheat glucose syrup, maltodextrin,
+  Codex wheat starch, distilled malt vinegar), uncertified oats and
+  certified GF oats. Plus the patterns that mark a sentence as trace
+  wording ("may contain", "made in a factory that also handles…").
+  Hand-curated, **not dietitian-reviewed**, and the UI says so.
+- `verdict.js` — the hybrid gate, run in the background worker:
+  1. Splits the label into declared ingredients and trace sentences
+     (from the ingredients text and the retailer's allergy block).
+  2. Matches both against `reference.js`.
+  3. Gluten declared in the ingredients → **UNSAFE**. Gluten only in trace
+     wording → **CAUTION** for a strict profile, not flagged for a relaxed
+     one. Uncertified oats → **CAUTION** when the oats policy is
+     "certified GF only".
+  4. Otherwise the model decides, but **any model result under 70%
+     confidence shows CAUTION** (`CONFIDENCE_THRESHOLD`). The 60% fallback
+     is always under it, so a fallback never shows SAFE.
+  Every verdict carries a prose `reason` naming the cause, the
+  `references` that matched, who decided it (`reference-rule`, `profile`,
+  `model` or `threshold`), and the model's own status and confidence.
+- `background.js` — sends label text to
+  `https://trusttag-coeliac-model.onrender.com/predict` with a 4-second
+  timeout, falls back to a local reference-list check (`quickFallback`,
+  60% confidence, its own model label), then runs the gate with the saved
+  profile. **The request body is `{ ingredients, mayContain }` only.** No
+  product name, profile or diagnosis leaves the device. Also handles the
+  `WARM_UP` ping and `REPORT_VERDICT`, which posts to the model server's
+  `/report` endpoint.
+- `content.js` — one adapter per retailer:
+  - **Tesco**: clicking the page's own Ingredients accordion
+    (`#accordion-header-ingredients-panel`) reads the Ingredients and
+    Allergy blocks from the panel.
+  - **Sainsbury's / Ocado**: finds the section headed "Ingredients" (and
+    "Allergy information") by its visible text, not class names, and runs
+    as soon as it renders.
+  - **Product page**: coloured border round the product photo, plus a
+    banner with the reason, confidence, attended tokens, any profile notes,
+    a collapsible list of reference entries retrieved, and a **"Wrong
+    verdict? Report it"** control. A report sends the product name, URL,
+    label text and verdict (never the profile) for review.
+  - **Search grid**: up to 12 cards, checked one at a time in a hidden
+    same-origin `<iframe>` (grids don't include ingredients), with a
+    progress counter. Each card's tag tooltip shows the reason.
+- `demo.html` — a static preview of the badge concept (kept as a visual
+  reference).
 
 ## Try it on Tesco
 
@@ -91,12 +107,16 @@ This is a real, measured tradeoff, not a guess.
 
 ## What's not done
 
-- **Only Tesco is implemented.** Sainsbury's, Waitrose and Ocado are in
-  the manifest's `matches` for later, but each has different markup and
-  none is wired up.
+- **Sainsbury's and Ocado aren't tested against the live sites.** Their
+  adapter finds the "Ingredients" heading by text, which should survive
+  markup changes, but grid card detection (`cardSelector` in `content.js`)
+  and the product-image frame are best guesses until someone tries them on
+  real pages. Waitrose has no adapter.
 - **Grid highlighting is capped at the first 12 cards** on a search page,
-  sequentially, to keep load times and resource usage reasonable — not
-  every product on a long results list.
-- The popup's saved profile (diagnosis, trace sensitivity, oats policy)
-  isn't sent to the model — the trained network takes ingredients text
-  only, no profile input yet.
+  checked one at a time.
+- **The reference list is small and not dietitian-reviewed.** It's the
+  retrieval stage in miniature, not a verified allergen database.
+- **Reports need the model server redeployed** with the new `/report`
+  endpoint. Render's free-tier disk is wiped on redeploy, so reports also
+  go to the Render logs (`[report] …` lines).
+- The free-text profile note is saved but not used in verdicts.
